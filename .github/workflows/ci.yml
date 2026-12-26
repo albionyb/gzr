@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Release notes'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -208,3 +214,90 @@ jobs:
           name: gzr-browser-debug-apk
           path: android-app/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  # Signed release: manual dispatch only, behind the "release" environment.
+  # Only this job ever sees the signing secrets; ordinary push builds above
+  # stay debug/unsigned and secret-free. Publishes a GitHub release with
+  # GzrBrowser.apk, mirroring the Gz Browser workflow.
+  release:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.101.0 + Android target
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add aarch64-linux-android
+          rustc --version
+
+      - name: Build libgzr.so into the browser app
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang" \
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build --release --target aarch64-linux-android
+          mkdir -p android-app/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libgzr.so \
+            android-app/app/src/main/jniLibs/arm64-v8a/libgzr.so
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      # Runs before the keystore exists on the runner.
+      - name: Fetch ad blocklist
+        run: bash android-app/scripts/fetch-blocklist.sh
+
+      - name: Copy GzrCore.kt into Gzr Browser
+        run: |
+          mkdir -p android-app/app/src/main/java/com/albionyb/gzr
+          cp android/GzrCore.kt android-app/app/src/main/java/com/albionyb/gzr/GzrCore.kt
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "Missing GitHub secret: $v"; exit 1; fi
+          done
+          printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        working-directory: android-app
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          VER=$(printf '0.0.%02d' ${{ github.run_number }})
+          cp android-app/app/build/outputs/apk/release/*.apk GzrBrowser.apk
+          ls -l GzrBrowser.apk
+          gh release create "v$VER" GzrBrowser.apk \
+            --title "Gzr Browser v$VER" \
+            --notes "${NOTES:-Build from commit ${GITHUB_SHA::7}}"
