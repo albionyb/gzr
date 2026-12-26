@@ -1,0 +1,181 @@
+namespace gzb
+
+// Port of Gz SearchEngines.kt (v0.0.53) plus the address-bar decision
+// from MainActivity.load(). Engine names are proper nouns and stay
+// as-is in every UI language; Chinese engines keep their hanzi name
+// beside the romanized one. Templates carry one %s placeholder.
+
+pub struct SearchEngine {
+    id: str,
+    name: str,
+    group: str,
+    template: str,
+}
+
+pub const SEARCH_DEFAULT_ID: str = "duckduckgo"
+
+pub fn search_engines() -> Vec<SearchEngine> {
+    let all = Vec.new<SearchEngine>()
+    // Global
+    all.push(SearchEngine { id: "google", name: "Google", group: "Global", template: "https://www.google.com/search?q=%s" })
+    all.push(SearchEngine { id: "bing", name: "Bing", group: "Global", template: "https://www.bing.com/search?q=%s" })
+    all.push(SearchEngine { id: "duckduckgo", name: "DuckDuckGo", group: "Global", template: "https://duckduckgo.com/?q=%s" })
+    all.push(SearchEngine { id: "brave", name: "Brave", group: "Global", template: "https://search.brave.com/search?q=%s" })
+    all.push(SearchEngine { id: "yahoo", name: "Yahoo", group: "Global", template: "https://search.yahoo.com/search?p=%s" })
+    all.push(SearchEngine { id: "yandex", name: "Yandex", group: "Global", template: "https://yandex.com/search/?text=%s" })
+    all.push(SearchEngine { id: "ecosia", name: "Ecosia", group: "Global", template: "https://www.ecosia.org/search?q=%s" })
+    all.push(SearchEngine { id: "startpage", name: "Startpage", group: "Global", template: "https://www.startpage.com/sp/search?query=%s" })
+    all.push(SearchEngine { id: "mojeek", name: "Mojeek", group: "Global", template: "https://www.mojeek.com/search?q=%s" })
+    // China
+    all.push(SearchEngine { id: "baidu", name: "Baidu 百度", group: "China", template: "https://www.baidu.com/s?wd=%s" })
+    all.push(SearchEngine { id: "sogou", name: "Sogou 搜狗", group: "China", template: "https://www.sogou.com/web?query=%s" })
+    all.push(SearchEngine { id: "so360", name: "360搜索", group: "China", template: "https://www.so.com/s?q=%s" })
+    all.push(SearchEngine { id: "shenma", name: "Shenma 神马搜索", group: "China", template: "https://m.sm.cn/s?q=%s" })
+    all.push(SearchEngine { id: "bingcn", name: "Bing China 必应", group: "China", template: "https://cn.bing.com/search?q=%s" })
+    // Japan and Korea
+    all.push(SearchEngine { id: "yahoojp", name: "Yahoo! Japan", group: "Japan & Korea", template: "https://search.yahoo.co.jp/search?p=%s" })
+    all.push(SearchEngine { id: "naver", name: "Naver", group: "Japan & Korea", template: "https://search.naver.com/search.naver?query=%s" })
+    all
+}
+
+pub fn search_by_id(id: str) -> SearchEngine {
+    let all = search_engines()
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i].id == id { return all[i].clone() }
+        i += 1
+    }
+    // Kotlin: unknown or null id falls back to the default engine.
+    let j: u64 = 0
+    while j < all.len() {
+        if all[j].id == SEARCH_DEFAULT_ID { return all[j].clone() }
+        j += 1
+    }
+    all[0].clone()
+}
+
+// java.net.URLEncoder.encode(query, "UTF-8"): letters, digits and
+// ".", "-", "*", "_" pass through, space becomes "+", every other
+// UTF-8 byte becomes %XX with uppercase hex.
+pub fn url_encode_form(query: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < query.len() {
+        let b = query.byte(i)
+        if is_alpha_b(b) || is_digit_b(b) || b == 46 || b == 45 || b == 42 || b == 95 {
+            out.push_byte(b)
+        } else if b == 32 {
+            out.push_byte(43)
+        } else {
+            out.push_byte(37)
+            out.push_byte(hex.byte((b / 16).to_u64()))
+            out.push_byte(hex.byte((b % 16).to_u64()))
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn search_url(id: str, query: str) -> str {
+    search_by_id(id).template.replace("%s", url_encode_form(query))
+}
+
+// Port of the decision inside MainActivity.load(): what the address
+// bar does with typed input. None means "do nothing" (empty input, or
+// an explicit non-web scheme, which Gz answers with a blocked toast).
+// Note this is the address bar only; programmatic loads go through
+// url_sanitize instead.
+pub fn address_resolve(input: str, engine_id: str) -> Option<str> {
+    let q = input.trim()
+    if q.is_empty() { return .None }
+    // An explicit non-web scheme (file:, javascript:, data:, intent:...)
+    // is never a search query and never loads from the address bar.
+    // Kotlin regex: ^([A-Za-z][A-Za-z0-9+-]*):
+    let colon = find_byte(q, 58)
+    let scheme = ""
+    if colon > 0 && is_alpha_b(q.byte(0)) {
+        let ok = true
+        let j: u64 = 1
+        while ok && j < colon.to_u64() {
+            let b = q.byte(j)
+            if !(is_alpha_b(b) || is_digit_b(b) || b == 43 || b == 45) { ok = false }
+            j += 1
+        }
+        if ok { scheme = lower_ascii(q[0..colon.to_u64()]).clone() }
+    }
+    let looks_like_host_port = false
+    if colon >= 0 && colon.to_u64() + 1 < q.len() {
+        looks_like_host_port = is_digit_b(q.byte(colon.to_u64() + 1))
+    }
+    if !scheme.is_empty() && scheme != "http" && scheme != "https" &&
+        !looks_like_host_port && !q.contains(" ") {
+        return .None
+    }
+    if starts_with_ci(q, "http://") {
+        return .Some("https://${q[7..q.len()]}")
+    }
+    if starts_with_ci(q, "https://") {
+        return .Some(q)
+    }
+    if q.contains(" ") || !q.contains(".") {
+        return .Some(search_url(engine_id, q))
+    }
+    .Some("https://${q}")
+}
+
+test "search: ids unique, default exists" {
+    let all = search_engines()
+    assert all.len() == 16
+    let i: u64 = 0
+    while i < all.len() {
+        let j = i + 1
+        while j < all.len() {
+            assert all[i].id != all[j].id
+            j += 1
+        }
+        i += 1
+    }
+    assert search_by_id("").id == SEARCH_DEFAULT_ID
+    assert search_by_id("nope").id == SEARCH_DEFAULT_ID
+}
+
+test "search: every template is https with one placeholder" {
+    let all = search_engines()
+    let i: u64 = 0
+    while i < all.len() {
+        assert all[i].template.starts_with("https://")
+        assert all[i].template.split("%s").len() == 2
+        i += 1
+    }
+}
+
+test "search: query is encoded" {
+    let url = search_url("baidu", "granblue raid")
+    assert url.starts_with("https://www.baidu.com/s?wd=")
+    assert url.contains("granblue+raid")
+    assert url_encode_form("a&b=c") == "a%26b%3Dc"
+    assert url_encode_form("100%") == "100%25"
+}
+
+test "address: search vs url decision" {
+    assert address_resolve("granblue raid", "duckduckgo") ==
+        .Some("https://duckduckgo.com/?q=granblue+raid")
+    assert address_resolve("gbf.wiki", "duckduckgo") == .Some("https://gbf.wiki")
+    assert address_resolve("http://example.com/x", "duckduckgo") ==
+        .Some("https://example.com/x")
+    assert address_resolve("https://example.com/x", "duckduckgo") ==
+        .Some("https://example.com/x")
+    assert address_resolve("example.com:8080/x", "duckduckgo") ==
+        .Some("https://example.com:8080/x")
+    assert address_resolve("localhost", "duckduckgo") ==
+        .Some("https://duckduckgo.com/?q=localhost")
+}
+
+test "address: non-web schemes blocked, empty ignored" {
+    assert address_resolve("javascript:alert(1)", "duckduckgo").is_none()
+    assert address_resolve("file:///sdcard/x.html", "duckduckgo").is_none()
+    assert address_resolve("intent://x", "duckduckgo").is_none()
+    assert address_resolve("", "duckduckgo").is_none()
+    assert address_resolve("   ", "duckduckgo").is_none()
+}

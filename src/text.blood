@@ -1,0 +1,88 @@
+namespace gzb
+
+// Small ASCII text helpers shared by the ported modules.
+// Kotlin used String.lowercase() / equals(ignoreCase = true), which are
+// Unicode-aware; hosts, schemes and engine ids here are ASCII, so the
+// port lowercases ASCII bytes only and leaves other bytes untouched.
+
+pub fn is_alpha_b(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+pub fn is_digit_b(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+pub fn lower_b(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+pub fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        out.push_byte(lower_b(s.byte(i)))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// Case-insensitive equality against an already-lowercase `want`.
+pub fn eq_ci(s: str, want: str) -> bool {
+    if s.len() != want.len() { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        if lower_b(s.byte(i)) != want.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn eq_ci2(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if lower_b(a.byte(i)) != lower_b(b.byte(i)) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn starts_with_ci(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    eq_ci(s[0..prefix.len()], prefix)
+}
+
+pub fn find_byte(s: str, want: u8) -> i64 {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == want { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+// First `n` bytes. Kotlin's take(n) counts UTF-16 chars; for the caps in
+// Gz (labels, file names) a byte cap is close enough and never splits a
+// limit the other way. May split a multi-byte char at the boundary, in
+// which case to_str fails and we back off one byte at a time.
+pub fn take_bytes(s: str, n: u64) -> str {
+    if s.len() <= n { return s.clone() }
+    let end = n
+    // Back off while the cut would split a multi-byte UTF-8 char
+    // (continuation bytes are 128..191).
+    while end > 0 && s.byte(end) >= 128 && s.byte(end) <= 191 {
+        end -= 1
+    }
+    s[0..end].clone()
+}
+
+test "text helpers" {
+    assert lower_ascii("ExAmPle.COM") == "example.com"
+    assert eq_ci("HTTPS", "https")
+    assert !eq_ci("httpsx", "https")
+    assert eq_ci2("Blue", "BLUE")
+    assert starts_with_ci("Http://x", "http://")
+    assert take_bytes("abcdef", 3) == "abc"
+    assert take_bytes("ab", 5) == "ab"
+}

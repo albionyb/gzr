@@ -1,0 +1,294 @@
+namespace gzb
+
+// Spark/Drop FX formulas, carried over from the earlier gz-fx Blood
+// experiment. Pure animation math: deterministic particles, easing
+// with local easing/colour helpers (the earlier experiment used
+// pkg/motion and pkg/color; standard formulas are inlined here so
+// gzb has zero dependencies). Rendering stays in
+// the Android Canvas panels (SparkPanel.kt, DropsPanel.kt, ChestView.kt).
+
+@derive(Copy)
+pub struct Particle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    life: f32,
+    max_life: f32,
+    size: f32,
+    kind: u64,
+}
+
+pub fn rng_next(state: u64) -> u64 {
+    state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+}
+
+fn rand01(state: u64) -> (f32, u64) {
+    let s = rng_next(state)
+    let v = (s >> 40).to_f32() / 16777216.0
+    (v, s)
+}
+
+// Spark complete / milestone: gold sparks burst upward in a cone, then fall.
+pub fn spark_burst(seed: u64, count: u64, cx: f32, cy: f32) -> Vec<Particle> {
+    let ps = Vec.new<Particle>()
+    let s = seed
+    let i: u64 = 0
+    while i < count {
+        let r1 = rand01(s); s = r1.1
+        let r2 = rand01(s); s = r2.1
+        let r3 = rand01(s); s = r3.1
+        let angle = -1.5708 + (r1.0 - 0.5) * 1.9
+        let speed = 90.0 + r2.0 * 190.0
+        ps.push(Particle {
+            x: cx, y: cy,
+            vx: angle.cos() * speed,
+            vy: angle.sin() * speed,
+            life: 0.0,
+            max_life: 0.7 + r3.0 * 0.9,
+            size: 1.6 + r2.0 * 2.6,
+            kind: i % 3,
+        })
+        i += 1
+    }
+    ps
+}
+
+// Drop chest open: coins fountain up, gravity pulls them back into the chest.
+pub fn coin_fountain(seed: u64, count: u64, cx: f32, cy: f32) -> Vec<Particle> {
+    let ps = Vec.new<Particle>()
+    let s = seed
+    let i: u64 = 0
+    while i < count {
+        let r1 = rand01(s); s = r1.1
+        let r2 = rand01(s); s = r2.1
+        let r3 = rand01(s); s = r3.1
+        ps.push(Particle {
+            x: cx + (r1.0 - 0.5) * 26.0, y: cy,
+            vx: (r2.0 - 0.5) * 130.0,
+            vy: -(150.0 + r3.0 * 170.0),
+            life: 0.0,
+            max_life: 0.9 + r1.0 * 0.7,
+            size: 3.0 + r2.0 * 3.5,
+            kind: i % 2,
+        })
+        i += 1
+    }
+    ps
+}
+
+// One frame step. gravity in units/s^2, drag as per-second retention factor.
+pub fn step_particles(mut ps: Vec<Particle>, dt: f32, gravity: f32, drag: f32) {
+    let i: u64 = 0
+    while i < ps.len() {
+        let p = ps[i]
+        if p.life < p.max_life {
+            let nvx = p.vx * drag
+            let nvy = (p.vy + gravity * dt) * drag
+            ps[i] = Particle {
+                x: p.x + nvx * dt,
+                y: p.y + nvy * dt,
+                vx: nvx, vy: nvy,
+                life: p.life + dt,
+                max_life: p.max_life,
+                size: p.size,
+                kind: p.kind,
+            }
+        }
+        i += 1
+    }
+}
+
+pub fn alive_count(ps: Vec<Particle>) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < ps.len() {
+        if ps[i].life < ps[i].max_life { n += 1 }
+        i += 1
+    }
+    n
+}
+
+// Fade in fast, fade out over the last 40% of life.
+pub fn particle_alpha(p: Particle) -> f32 {
+    let t = p.life / p.max_life
+    if t >= 1.0 { return 0.0 }
+    if t < 0.12 { return t / 0.12 }
+    if t > 0.6 { return 1.0 - (t - 0.6) / 0.4 }
+    1.0
+}
+
+// Chest lid: BackOut overshoot so the lid bounces past open, then settles.
+// Standard easeOutBack (c1 = 1.70158), as pkg/motion's BackOut.
+pub fn ease_back_out(t: f32) -> f32 {
+    let c1: f32 = 1.70158
+    let c3 = c1 + 1.0
+    let u = t - 1.0
+    1.0 + c3 * u * u * u + c1 * u * u
+}
+
+// Standard easeOutExpo, as pkg/motion's ExpoOut.
+pub fn ease_expo_out(t: f32) -> f32 {
+    if t >= 1.0 { return 1.0 }
+    1.0 - std.f32.pow(2.0, -10.0 * t)
+}
+
+// Fast start, soft landing; stands in for pkg/motion's Ease.snap.
+pub fn ease_snap(t: f32) -> f32 {
+    let u = 1.0 - t
+    1.0 - u * u * u * u
+}
+
+pub fn chest_open_t(t: f32) -> f32 {
+    ease_back_out(t)
+}
+
+// No-drop shake: decaying sine, same shape as ChestView but tunable.
+pub fn shake_angle(t: f32) -> f32 {
+    -13.0 * (1.0 - t) * (t * 6.28318 * 2.5).sin()
+}
+
+// Spark number count-up with a velvet landing.
+pub fn count_up(from: f32, to: f32, t: f32) -> f32 {
+    from + (to - from) * ease_snap(t)
+}
+
+// Progress bar fill animation when the panel opens or numbers change.
+pub fn bar_fill(from: f32, to: f32, t: f32) -> f32 {
+    from + (to - from) * ease_expo_out(t)
+}
+
+// Shimmer sweep position across the bar, 0..1 looping every 1.6 s.
+pub fn shimmer_pos(elapsed_s: f32) -> f32 {
+    let cyc = elapsed_s / 1.6
+    cyc - cyc.floor()
+}
+
+// Milestone tier for spark progress: 0 normal, 1 = 50%, 2 = 75%, 3 = 90%, 4 complete.
+pub fn spark_tier(total: u64, target: u64) -> u64 {
+    if target == 0 { return 0 }
+    if total >= target { return 4 }
+    let pct = total * 100 / target
+    if pct >= 90 { return 3 }
+    if pct >= 75 { return 2 }
+    if pct >= 50 { return 1 }
+    0
+}
+
+// Drop drought aura tier by fights since last drop:
+// 0 cyan, 1 blue (30+), 2 purple (60+), 3 gold (100+).
+pub fn drought_tier(since: u64) -> u64 {
+    if since >= 100 { return 3 }
+    if since >= 60 { return 2 }
+    if since >= 30 { return 1 }
+    0
+}
+
+// Linear-light colour lerp for glow/aura transitions. Channels are
+// linear-light floats 0..1, converted from/to sRGB bytes like
+// pkg/color did in the earlier experiment.
+@derive(Copy)
+pub struct Rgb {
+    r: f32,
+    g: f32,
+    b: f32,
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
+}
+
+pub fn rgb_from_srgb_u8(r: u64, g: u64, b: u64) -> Rgb {
+    Rgb {
+        r: srgb_to_linear(r.to_f32() / 255.0),
+        g: srgb_to_linear(g.to_f32() / 255.0),
+        b: srgb_to_linear(b.to_f32() / 255.0),
+    }
+}
+
+pub fn rgb_to_srgb_u8(c: Rgb) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    out.push((linear_to_srgb(c.r) * 255.0 + 0.5).to_u64())
+    out.push((linear_to_srgb(c.g) * 255.0 + 0.5).to_u64())
+    out.push((linear_to_srgb(c.b) * 255.0 + 0.5).to_u64())
+    out
+}
+
+pub fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    Rgb {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+    }
+}
+
+test "fx: burst deterministic" {
+    let a = spark_burst(42, 60, 0.0, 0.0)
+    let b = spark_burst(42, 60, 0.0, 0.0)
+    assert a.len() == 60
+    assert a[0].vx == b[0].vx && a[0].vy == b[0].vy
+    assert a[0].vy < 0.0
+}
+
+test "fx: particles die on schedule" {
+    let ps = coin_fountain(7, 40, 0.0, 0.0)
+    assert alive_count(ps) == 40
+    let f: u64 = 0
+    while f < 180 {
+        step_particles(mut ps, 0.0167, 620.0, 0.995)
+        f += 1
+    }
+    assert alive_count(ps) == 0
+}
+
+test "fx: alpha fades" {
+    let p = Particle { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, max_life: 1.0, size: 2.0, kind: 0 }
+    assert particle_alpha(p) == 0.0
+    let q = Particle { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.5, max_life: 1.0, size: 2.0, kind: 0 }
+    assert particle_alpha(q) == 1.0
+    let r = Particle { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 1.0, max_life: 1.0, size: 2.0, kind: 0 }
+    assert particle_alpha(r) == 0.0
+}
+
+test "fx: chest lid overshoots" {
+    assert chest_open_t(0.0) == 0.0
+    assert chest_open_t(1.0) > 0.99 && chest_open_t(1.0) < 1.01
+    assert chest_open_t(0.7) > 1.0
+}
+
+test "fx: shake decays to zero" {
+    assert shake_angle(0.0) == 0.0
+    assert shake_angle(1.0) == 0.0
+}
+
+test "fx: count up and bar" {
+    assert count_up(0.0, 300.0, 0.0) == 0.0
+    assert count_up(0.0, 300.0, 1.0) == 300.0
+    assert count_up(0.0, 300.0, 0.5) > 150.0
+    assert bar_fill(0.0, 1.0, 1.0) == 1.0
+}
+
+test "fx: tiers" {
+    assert spark_tier(100, 300) == 0
+    assert spark_tier(150, 300) == 1
+    assert spark_tier(240, 300) == 2
+    assert spark_tier(285, 300) == 3
+    assert spark_tier(300, 300) == 4
+    assert drought_tier(10) == 0
+    assert drought_tier(45) == 1
+    assert drought_tier(80) == 2
+    assert drought_tier(150) == 3
+}
+
+test "fx: colour lerp endpoints" {
+    let a = rgb_from_srgb_u8(63, 183, 232)
+    let b = rgb_from_srgb_u8(255, 201, 60)
+    let mid = rgb_to_srgb_u8(lerp_rgb(a, b, 0.5))
+    assert mid[0] > 63 && mid[0] < 255
+    let end = rgb_to_srgb_u8(lerp_rgb(a, b, 1.0))
+    assert end[0] == 255 && end[1] == 201 && end[2] == 60
+}

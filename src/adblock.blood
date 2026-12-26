@@ -1,0 +1,188 @@
+namespace gzb
+
+// Port of Gz AdBlock.kt (v0.0.53): tiny domain-based ad/tracker
+// blocker. Kotlin loads assets/blocklist_base.txt and the optional
+// blocklist_extra.txt from Android assets into a HashSet; here the
+// list text is passed in and kept as a Vec<str> (linear scan, fine
+// for tests and the CLI demo; a real port would want a hash set).
+// Lines can be plain domains or hosts-file lines ("0.0.0.0 domain");
+// "#" starts a comment.
+
+// Never blocked, whatever the lists say: the game and its
+// login/payment services.
+pub fn ad_allowlist() -> Vec<str> {
+    let allow = Vec.new<str>()
+    allow.push("granbluefantasy.jp")
+    allow.push("cygames.jp")
+    allow.push("mbga.jp")
+    allow.push("mobage.jp")
+    allow
+}
+
+fn ad_under(host: str, base: str) -> bool {
+    if host == base { return true }
+    host.ends_with(".${base}")
+}
+
+// Parse blocklist text (one entry per line) into a deduped domain list.
+pub fn ad_parse_blocklist(text: str) -> Vec<str> {
+    let domains = Vec.new<str>()
+    let lines = text.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i]
+        let hash = find_byte(raw, 35)
+        let no_comment = if hash >= 0 { raw[0..hash.to_u64()] } else { raw }
+        let line = lower_ascii(no_comment.trim())
+        if !line.is_empty() {
+            // Last whitespace-separated token (hosts-file lines).
+            let d = line.clone()
+            let j: u64 = 0
+            while j < line.len() {
+                let b = line.byte(j)
+                if b == 32 || b == 9 {
+                    let rest = line[j + 1..line.len()].trim()
+                    if !rest.is_empty() { d = rest.clone() }
+                }
+                j += 1
+            }
+            if d.contains(".") && d != "localhost" && !domains.contains(d) {
+                domains.push(d.clone())
+            }
+        }
+        i += 1
+    }
+    domains
+}
+
+// True for the game's own hosts: no cosmetic hiding, no popup blocking.
+pub fn ad_is_allowed(host: str) -> bool {
+    if host.is_empty() { return false }
+    let h = lower_ascii(host)
+    let allow = ad_allowlist()
+    let i: u64 = 0
+    while i < allow.len() {
+        if ad_under(h, allow[i]) { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn ad_is_blocked(host: str, page_host: str, domains: Vec<str>) -> bool {
+    if host.is_empty() { return false }
+    let h = lower_ascii(host)
+    // First party is never blocked.
+    if !page_host.is_empty() && ad_under(h, lower_ascii(page_host)) {
+        return false
+    }
+    if ad_is_allowed(h) { return false }
+    // Walk up parent domains: a.b.example.com -> b.example.com -> example.com
+    let d = h.clone()
+    while true {
+        if domains.contains(d) { return true }
+        let dot = find_byte(d, 46)
+        if dot < 0 { return false }
+        d = d[dot.to_u64() + 1..d.len()].clone()
+        if !d.contains(".") { return false }
+    }
+    false
+}
+
+// Hides ad containers served from the site's own domain (domain
+// blocking can't see those). Same selector list as Kotlin.
+pub fn ad_hide_selectors() -> Vec<str> {
+    let s = Vec.new<str>()
+    s.push("ins.adsbygoogle")
+    s.push("[class~='adsbygoogle']")
+    s.push("[id^='google_ads']")
+    s.push("[id^='div-gpt-ad']")
+    s.push("iframe[id^='google_ads_iframe']")
+    s.push("[id^='ad-']")
+    s.push("[id^='ads-']")
+    s.push("[id^='ad_']")
+    s.push("[id^='ads_']")
+    s.push("[class~='ad-banner']")
+    s.push("[class~='ad-container']")
+    s.push("[class~='ad-slot']")
+    s.push("[class~='ad-wrapper']")
+    s.push("[class~='ad-box']")
+    s.push("[class~='banner-ad']")
+    s.push("[class~='advert']")
+    s.push("[class~='advertisement']")
+    s.push("[class*='adsbox']")
+    s.push("[data-ad-slot]")
+    s.push("[data-ad-client]")
+    s.push("[data-google-query-id]")
+    s.push("iframe[src*='doubleclick.net']")
+    s.push("iframe[src*='googlesyndication.com']")
+    s.push("[id^='taboola']")
+    s.push("[class~='taboola']")
+    s.push("[id^='outbrain']")
+    s.push("[class*='OUTBRAIN']")
+    s
+}
+
+// Same injected script as Kotlin cosmeticJs(). Kotlin JSON-quotes the
+// CSS; the selector list contains no double quote or backslash, so
+// plain quoting produces the identical string.
+pub fn ad_cosmetic_js() -> str {
+    let css = "${std.text.join(ad_hide_selectors(), ",")}{display:none!important}"
+    let js = std.bytes.Bytes.new()
+    js.push_str("(function(){try{var css=\"")
+    js.push_str(css)
+    js.push_str("\";function add(){if(document.getElementById('gbf-adcss'))return;")
+    js.push_str("var s=document.createElement('style');s.id='gbf-adcss';s.textContent=css;")
+    js.push_str("(document.head||document.documentElement).appendChild(s);}")
+    js.push_str("add();setTimeout(add,1500);setTimeout(add,4000);}catch(e){}})();")
+    std.text.from_utf8_lossy(js.view_of())
+}
+
+test "adblock: game hosts are always allowed" {
+    assert ad_is_allowed("game.granbluefantasy.jp")
+    assert ad_is_allowed("granbluefantasy.jp")
+    assert ad_is_allowed("static.cygames.jp")
+    assert !ad_is_allowed("granbluefantasy.jp.evil.example")
+    assert !ad_is_allowed("evilgranbluefantasy.jp")
+    assert !ad_is_allowed("")
+}
+
+test "adblock: game hosts are never blocked" {
+    let domains = ad_parse_blocklist("granbluefantasy.jp\nmobage.jp\n")
+    assert !ad_is_blocked("game.granbluefantasy.jp", "example.com", domains)
+    assert !ad_is_blocked("connect.mobage.jp", "example.com", domains)
+}
+
+test "adblock: first party is never blocked" {
+    let domains = ad_parse_blocklist("example.com\n")
+    assert !ad_is_blocked("cdn.example.com", "example.com", domains)
+    assert !ad_is_blocked("example.com", "example.com", domains)
+    assert !ad_is_blocked("", "example.com", domains)
+}
+
+test "adblock: domain and subdomain matching" {
+    let domains = ad_parse_blocklist(
+        "# comment\n0.0.0.0 ads.example.net\ntracker.example.org # inline\ndoubleclick.net\nlocalhost\nnodot\n")
+    assert domains.len() == 3
+    assert ad_is_blocked("ads.example.net", "news.example", domains)
+    assert ad_is_blocked("x.ads.example.net", "news.example", domains)
+    assert ad_is_blocked("doubleclick.net", "news.example", domains)
+    assert !ad_is_blocked("example.net", "news.example", domains)
+    assert !ad_is_blocked("notdoubleclick.net", "news.example", domains)
+}
+
+test "adblock: cosmetic js shape" {
+    let js = ad_cosmetic_js()
+    assert js.contains("gbf-adcss")
+    assert js.contains("ins.adsbygoogle")
+    assert js.contains("{display:none!important}")
+    assert ad_hide_selectors().len() == 27
+}
+
+test "adblock property: allowlist never blocked" (seed: u64, mut random: std.Tape) {
+    let allow = ad_allowlist()
+    let base = allow[random.pick(allow.len())]
+    let host = "h${random.pick(1000)}.${base}"
+    let domains = ad_parse_blocklist("${base}\n${host}\n")
+    assert !ad_is_blocked(host, "example.com", domains)
+    assert ad_is_allowed(host)
+}
