@@ -52,15 +52,27 @@ jobs:
           RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
             cargo build --release --target aarch64-linux-android
 
-      - name: Verify ELF, exported JNI symbol, alignment, size
+      - name: Verify ELF, exported JNI symbols, alignment, size
         run: |
           NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           SO=target/aarch64-linux-android/release/libgzr.so
           file "$SO"
           ls -l "$SO"
-          "$NDK_BIN/llvm-nm" -D --defined-only "$SO" \
-            | grep " T Java_com_albionyb_gzr_GzrCore_urlSanitize"
+          for sym in \
+            Java_com_albionyb_gzr_GzrCore_urlSanitize \
+            Java_com_albionyb_gzr_GzrCore_searchUrl \
+            Java_com_albionyb_gzr_GzrCore_addressResolve \
+            Java_com_albionyb_gzr_GzrCore_adIsAllowed \
+            Java_com_albionyb_gzr_GzrCore_adIsBlocked \
+            Java_com_albionyb_gzr_GzrCore_adCosmeticJs \
+            Java_com_albionyb_gzr_GzrCore_l10nTr \
+            Java_com_albionyb_gzr_GzrCore_themeResolve \
+            Java_com_albionyb_gzr_GzrCore_colorToHex \
+            Java_com_albionyb_gzr_GzrCore_parseHexColor
+          do
+            "$NDK_BIN/llvm-nm" -D --defined-only "$SO" | grep " T $sym"
+          done
           "$NDK_BIN/llvm-readelf" -l "$SO" | grep LOAD
           # Every LOAD segment must be 16 KB aligned (0x4000).
           if "$NDK_BIN/llvm-readelf" -l "$SO" | grep LOAD | grep -vq "0x4000$"; then
@@ -75,4 +87,61 @@ jobs:
         with:
           name: libgzr-arm64
           path: target/aarch64-linux-android/release/libgzr.so
+          if-no-files-found: error
+
+  # Minimal self-test APK inside gzr to verify libgzr.so on a real phone
+  # without modifying Gz Browser. Builds libgzr.so in this job instead of
+  # downloading the android job's artifact: artifact storage quota is full
+  # on this account, so the upload above can silently fail and a download
+  # step would break this job.
+  test-apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.101.0 + Android target
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add aarch64-linux-android
+          rustc --version
+
+      - name: Build libgzr.so into the test app
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang" \
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build --release --target aarch64-linux-android
+          mkdir -p android-test/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libgzr.so \
+            android-test/app/src/main/jniLibs/arm64-v8a/libgzr.so
+          ls -l android-test/app/src/main/jniLibs/arm64-v8a/libgzr.so
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Copy GzrCore.kt into test app
+        run: cp android/GzrCore.kt android-test/app/src/main/java/com/albionyb/gzr/GzrCore.kt
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+          build-root-directory: android-test
+
+      - name: Build debug test APK
+        working-directory: android-test
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload gzr-test-debug-apk
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gzr-test-debug-apk
+          path: android-test/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
