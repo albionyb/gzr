@@ -9,8 +9,11 @@
 
 pub mod adblock;
 pub mod bmicons;
+pub mod color;
 pub mod downloads;
+pub mod float_buttons;
 pub mod fx;
+pub mod gestures;
 pub mod groups;
 pub mod jni;
 pub mod l10n;
