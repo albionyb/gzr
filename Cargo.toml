@@ -1,0 +1,10 @@
+[package]
+name = "gzr"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the Gz Browser core logic (experiment, not a browser)"
+license = "MIT"
+
+# No external crates on purpose: parity port of the gzb Blood experiment,
+# which also had zero dependencies. Do not add adblock-rust or any crate
+# without Keos approving it for Gz first.
