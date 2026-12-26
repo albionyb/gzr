@@ -12,6 +12,7 @@ pub mod bmicons;
 pub mod downloads;
 pub mod fx;
 pub mod groups;
+pub mod jni;
 pub mod l10n;
 pub mod l10n_data;
 pub mod library;
