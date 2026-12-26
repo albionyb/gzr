@@ -13,6 +13,9 @@ usage:
   gzb engines                     list the 16 search engines
   gzb adblock <host> [page-host]  adblock check against a demo list
   gzb clean <file name...>        download file-name sanitization
+  gzb tr <lang> <text...>         L10n lookup (en/zh/ja, English fallback)
+  gzb theme [preset-index]        theme presets, slots and swatches
+  gzb icons                       bookmark picker and tool icons
   gzb fx                          Spark/Drop FX formula sample
   gzb demo                        run one of each"##
 
@@ -102,6 +105,55 @@ fn cmd_clean(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError 
     0
 }
 
+fn cmd_tr(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 3 {
+        out("usage: gzb tr <lang> <text...>")?
+        return 2
+    }
+    out(l10n_tr(args[1], join_from(args, 2)))?
+    0
+}
+
+fn hex6(color: i64) -> str {
+    let digits = "0123456789ABCDEF"
+    let rgb = color % 0x1000000
+    let out = std.bytes.Bytes.new()
+    out.push_byte(35)
+    let div: i64 = 0x100000
+    while div > 0 {
+        let nib = (rgb / div) % 16
+        out.push_byte(digits.byte(nib.to_u64()))
+        div /= 16
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn cmd_theme(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let presets = theme_presets()
+    let i: u64 = 0
+    while i < presets.len() {
+        out("${i}\t${presets[i].name}\tbg ${hex6(presets[i].bg)}\taccent ${hex6(presets[i].accent)}")?
+        i += 1
+    }
+    out("slots ${theme_slots().len()}, swatches ${theme_swatches().len()}")?
+    if args.len() > 1 && args[1].len() == 1 {
+        let p = theme_preset_at(args[1].byte(0).to_i64() - 48)
+        out("preset ${p.name}: text ${hex6(p.text)}, surface ${hex6(p.surface)}")?
+    }
+    0
+}
+
+fn cmd_icons() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let all = bm_icons()
+    let i: u64 = 0
+    while i < all.len() {
+        out("${all[i].key}\t${all[i].name}\t${all[i].res}")?
+        i += 1
+    }
+    out("tool icons ${bm_tool_icons().len()}, screenshot ${BM_SCREENSHOT_RES}")?
+    0
+}
+
 fn cmd_fx() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let ps = spark_burst(42, 60, 160.0, 200.0)
     let coins = coin_fountain(7, 40, 160.0, 200.0)
@@ -140,6 +192,8 @@ fn cmd_demo() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     out("adblock x.doubleclick.net -> ${if ad_is_blocked("x.doubleclick.net", "example.com", domains) { "BLOCKED" } else { "allowed" }}")?
     out("adblock game.granbluefantasy.jp -> ${if ad_is_allowed("game.granbluefantasy.jp") { "ALLOWED (game host)" } else { "?" }}")?
     out("clean '../../evil?.txt' -> ${dl_clean_name("../../evil?.txt")}")?
+    out("tr zh 'Settings' -> ${l10n_tr("zh", "Settings")}, ja -> ${l10n_tr("ja", "Settings")}")?
+    out("theme 0 ${theme_preset_at(0).name} accent ${hex6(theme_resolve(0, "accent", 0))}, icons ${bm_icons().len()} picker + ${bm_tool_icons().len()} tool")?
     cmd_fx()?
 }
 
@@ -156,6 +210,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError
         "engines" => cmd_engines()?,
         "adblock" => cmd_adblock(args)?,
         "clean" => cmd_clean(args)?,
+        "tr" => cmd_tr(args)?,
+        "theme" => cmd_theme(args)?,
+        "icons" => cmd_icons()?,
         "fx" => cmd_fx()?,
         "demo" => cmd_demo()?,
         "help" => { out(GZB_HELP)?; 0 },

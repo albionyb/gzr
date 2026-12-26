@@ -197,8 +197,8 @@ pub fn profile_remove(items: Vec<BrowserProfile>, id: str) -> Vec<BrowserProfile
     out
 }
 
-// Kotlin runs these through L10n.tr; localization is not ported, so
-// the stored name / "Profile" fallback come back untranslated.
+// Kotlin runs these through L10n.tr; use profile_name_of_lang in
+// l10n.blood for the translated version.
 pub fn profile_name_of(items: Vec<BrowserProfile>, main_name: str, id: str) -> str {
     if id.is_empty() { return main_name.clone() }
     match profile_get(items, id) {
