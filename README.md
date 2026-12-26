@@ -16,15 +16,18 @@ modul-modulnya. Gz asli tidak diubah sama sekali.
 - Rust edition 2021, **tanpa dependensi eksternal sama sekali**
   (`Cargo.toml` tanpa `[dependencies]`). Bukan adblock-rust dan bukan
   crate apa pun; ini port parity bersih.
-- `cargo test` **59/59 lulus**, sama dengan jumlah test gzb (termasuk
-  6 property/fuzz test, dengan generator deterministik sendiri di
-  test code karena tidak ada crate).
-- Build release Linux x86-64: 698.896 byte (rustc/cargo 1.101.0,
+- `cargo test` **65/65 lulus**: 59 test parity gzb (termasuk 6
+  property/fuzz test, dengan generator deterministik sendiri di
+  test code karena tidak ada crate) plus 6 test lapisan JNI dengan
+  mock JNIEnv.
+- Build release Linux x86-64: 699.416 byte (rustc/cargo 1.101.0,
   profil minimal). Sebagai pembanding, gzb native 499.688 byte.
 - `cargo clippy` belum dijalankan: komponennya tidak ada di profil
   minimal dan tidak diinstal hanya untuk itu.
-- Belum ada integrasi Android/JNI yang dibangun di eksperimen ini
-  (lihat Batasan).
+- Spike Android/JNI sudah dibangun lokal (2026-12-27): `libgzr.so`
+  arm64 490.488 byte, satu fungsi JNI saja (UrlGate), FFI ditulis
+  tangan tanpa crate `jni`. Belum ada APK dan belum dites di HP
+  (lihat Android/JNI dan Batasan).
 
 ## Modul
 
@@ -43,7 +46,9 @@ Mirror satu-satu dari gzb, supaya reviewer bisa diff per modul.
 | `src/theme.rs` | `Theme.kt` + `MainActivity.applyTheme()` | 6 preset × 12 warna ARGB, 11 slot, 15 swatch, resolve override (0 = warna preset) |
 | `src/bmicons.rs` | `BmIcons.kt` | 13 ikon picker + 12 ikon tool, nama drawable sebagai string, toolKey/res/name/short |
 | `src/text.rs` | — | Helper teks bersama |
-| `src/lib.rs` + `src/main.rs` | — | Library + CLI demo |
+| `src/jni.rs` | — | FFI JNI tulis tangan untuk spike Android: satu fungsi UrlGate, UTF-16, panic ditangkap jadi null |
+| `android/GzrCore.kt` | — | Stub Kotlin spike: `object GzrCore`, loadLibrary dengan flag, wrapper aman, fallback Kotlin |
+| `src/lib.rs` + `src/main.rs` | — | Library (`cdylib` + `rlib`) + CLI demo |
 
 Persistensi (JSON di SharedPreferences), jam, dan pembuatan id adalah
 API Android / efek samping, jadi di port ini data dan id/waktu
@@ -71,13 +76,12 @@ Sama dengan gzb:
 `Gestures.kt`, `GestureArea.kt`, `GestureGroupView.kt`, `CropView.kt`,
 `ColorWheel.kt`, `AdaptiveIcon.kt`, `ShotPreview.kt`
 
-**Jalur Android (belum dibangun):**
+**Jalur Android (spike terbangun, belum masuk APK):**
 Berbeda dengan Blood, jalur Rust ke Android itu matang: build `.so`
-arm64 lewat NDK, dipanggil dari Kotlin lewat JNI. Itu spike terpisah
-yang belum dikerjakan di eksperimen ini; permukaan JNI sebaiknya
-sempit dan berbasis string dulu (misalnya satu panggilan UrlGate),
-panic tidak boleh unwind melewati batas JNI, dan Kotlin tetap jadi
-fallback sampai jalur Rust lulus test yang sama di app asli.
+arm64 lewat NDK, dipanggil dari Kotlin lewat JNI. Spike-nya sudah
+dikerjakan lokal 2026-12-27, detail di bagian Android/JNI di bawah.
+Kotlin tetap jadi fallback sampai jalur Rust lulus test yang sama
+di app asli.
 
 ## Perbedaan perilaku
 
@@ -112,13 +116,61 @@ Berubah dari gzb, lebih dekat ke Kotlin:
 - Tabel L10n jadi slice statis `&[(&str, &str)]`, bukan Vec yang
   dibangun tiap lookup; isi dan urutannya sama (1.134 entri).
 
+## Android/JNI (spike)
+
+Status: `.so` arm64 terbangun dan terverifikasi lokal, belum ada
+APK, belum dipakai Gz, belum dites di HP.
+
+- Permukaan JNI satu fungsi saja:
+  `Java_com_albionyb_gzr_GzrCore_urlSanitize`, untuk Kotlin
+  `object GzrCore` di `com.albionyb.gzr`,
+  `external fun urlSanitize(raw: String, gamesDir: String): String?`
+  di `android/GzrCore.kt`.
+- Kontrak null: hasil null artinya URL diblokir **atau** error
+  (input null, UTF-16 tidak valid, library gagal dimuat, panic di
+  sisi Rust). Pemanggil memperlakukan null sebagai blokir.
+  `GzrCore.urlSanitizeOrNull` adalah wrapper amannya, dan
+  implementasi Kotlin tetap jadi fallback.
+- FFI ditulis tangan di `src/jni.rs`, tanpa crate `jni`. String
+  lewat jalur UTF-16 (`GetStringLength`, `GetStringChars`,
+  `ReleaseStringChars`, `NewString`), bukan modified UTF-8.
+  Indeks vtable diverifikasi dari `jni.h` NDK r28c
+  (28.2.13676358): NewString 163, GetStringLength 164,
+  GetStringChars 165, ReleaseStringChars 166. Panic ditangkap
+  `catch_unwind` dan jadi null, tidak unwind melewati JNI.
+- Test host tanpa JVM: mock JNIEnv dengan vtable 233 slot di
+  indeks yang sama, 6 test (https lolos, `javascript:` null, http
+  di-upgrade, input null, surrogate yatim null, env null), dengan
+  cek keseimbangan GetStringChars/ReleaseStringChars.
+- Build lokal terverifikasi: NDK r28c, linker
+  `aarch64-linux-android24-clang` (API 24, Android 7, supaya
+  jangkauan device luas; tidak ada API yang lebih baru yang
+  dibutuhkan), flag `-Wl,-z,max-page-size=16384` untuk halaman
+  16 KB Android 15+. Hasil `libgzr.so` 490.488 byte, ELF64
+  AArch64, simbol JNI ter-export, semua segmen LOAD alignment
+  `0x4000`, NEEDED hanya `libdl.so` dan `libc.so`.
+
+Build lokalnya:
+
+```sh
+rustup target add aarch64-linux-android
+NDK_BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK_BIN/aarch64-linux-android24-clang \
+RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+  cargo build --release --target aarch64-linux-android
+# hasil: target/aarch64-linux-android/release/libgzr.so
+```
+
 ## Batasan jujur
 
-- Belum ada integrasi Android/JNI yang dibangun atau diuji di
-  eksperimen ini, walaupun jalur NDK/JNI Rust matang. Ukuran APK dan
-  cold start di HP belum diukur.
-- Angka ukuran dan test di atas dari build lokal Linux x86-64,
-  rustc 1.101.0. Target Android/wasm belum di-build.
+- Spike JNI belum masuk APK dan belum dites di HP. Ukuran APK,
+  cold start, dan perilaku `System.loadLibrary` di device asli
+  belum diukur. Stub Kotlin belum di-compile di sini (tidak ada
+  Java/Android SDK di VM), jadi kecocokan nama simbol dengan
+  Kotlin baru terbukti dari konvensi penamaan JNI dan `nm`, bukan
+  dari panggilan JVM beneran.
+- Angka ukuran dan test di atas dari build lokal Linux x86-64 dan
+  cross-build arm64, rustc 1.101.0. Target wasm belum di-build.
 - CLI adalah harness demo, bukan browser; daftar adblock di CLI hanya
   daftar demo kecil, bukan blocklist Gz.
 
@@ -142,4 +194,7 @@ cargo build --release
 
 CI (`.github/workflows/ci.yml`) menjalankan `cargo test` dan
 `cargo build --release` di toolchain stable yang di-pin (1.101.0),
-tanpa secret.
+tanpa secret, plus job `android` yang cross-build `libgzr.so`
+arm64 memakai NDK bawaan runner (`ANDROID_NDK_LATEST_HOME`),
+memeriksa simbol JNI ter-export dan alignment 16 KB, lalu
+meng-upload `.so` sebagai artifact `libgzr-arm64`.

@@ -7,4 +7,10 @@ license = "MIT"
 
 # No external crates on purpose: parity port of the gzb Blood experiment,
 # which also had zero dependencies. Do not add adblock-rust or any crate
-# without Keos approving it for Gz first.
+# without Keos approving it for Gz first. That includes the jni crate:
+# src/jni.rs writes the JNI FFI by hand.
+
+[lib]
+# cdylib produces libgzr.so for the Android JNI spike; rlib keeps the
+# CLI and the host tests linking the library as before.
+crate-type = ["cdylib", "rlib"]
