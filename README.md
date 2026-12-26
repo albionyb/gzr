@@ -11,8 +11,9 @@ plus CLI kecil untuk mendemokan modul-modulnya. Gz asli tidak diubah sama sekali
 ## Status
 
 - Blood 0.0.23 (early pre-alpha, tanpa kompatibilitas mundur sebelum 1.0).
-- `blood check` lulus, `blood test` **47/47 lulus** (termasuk 6 property/fuzz test).
-- Build native Linux x86-64: 251.816 byte. Build wasm32: 128.573 byte.
+- `blood check` lulus, `blood test` **59/59 lulus** (termasuk 6 property/fuzz test).
+- Build native Linux x86-64: 499.688 byte. Build wasm32: 374.047 byte.
+  Naik dari 251.816/128.573 byte setelah kamus L10n (1.134 entri) masuk.
 - Tanpa dependensi eksternal: easing dan konversi warna yang dulu memakai
   `pkg/motion`/`pkg/color` sekarang di-inline sebagai rumus standar.
 - Belum ada jalur Android yang terbukti (lihat Batasan).
@@ -28,6 +29,9 @@ plus CLI kecil untuk mendemokan modul-modulnya. Gz asli tidak diubah sama sekali
 | `src/library.blood` | `Bookmarks.kt`, `History.kt`, `Shortcuts.kt`, `Notes.kt` | Model + cap/dedup/batas impor bookmark, history cap 500, shortcut default, note counter, statistik drop tracker |
 | `src/groups.blood` | `TabGroups.kt`, `Profiles.kt` | Tab group + profil: palet warna, name-taken, move, lookup Main |
 | `src/fx.blood` | `SparkPanel.kt`, `DropsPanel.kt`, `ChestView.kt` (rumus saja) | Partikel Spark/Drop deterministik, easing, tier, lerp warna |
+| `src/l10n.blood` + `src/l10n_data.blood` | `L10n.kt` | Kamus zh/ja 567 entri per bahasa, fallback Inggris; data digenerate `tools/gen_l10n.py` |
+| `src/theme.blood` | `Theme.kt` + `MainActivity.applyTheme()` | 6 preset × 12 warna ARGB, 11 slot, 15 swatch, resolve override (0 = warna preset) |
+| `src/bmicons.blood` | `BmIcons.kt` | 13 ikon picker + 12 ikon tool, nama drawable sebagai string, toolKey/res/name/short |
 | `src/text.blood` | — | Helper teks ASCII bersama |
 | `src/main.blood` | — | CLI demo |
 
@@ -38,7 +42,8 @@ parameter. Logikanya yang di-port, bukan penyimpanannya.
 ## Peta kelayakan per file Gz
 
 **Ter-port (logika murni):**
-`UrlGate.kt`, `SearchEngines.kt`
+`UrlGate.kt`, `SearchEngines.kt`, `L10n.kt`, `Theme.kt`, `BmIcons.kt`
+(minus resource drawable, lihat Perbedaan perilaku)
 
 **Sebagian (model + aturan, tanpa persistensi/UI):**
 `AdBlock.kt` (tanpa load asset), `Downloads.kt`, `Bookmarks.kt`, `History.kt`,
@@ -46,10 +51,6 @@ parameter. Logikanya yang di-port, bukan penyimpanannya.
 `SparkPanel.kt` / `DropsPanel.kt` / `ChestView.kt` (rumus FX saja, rendering
 Canvas tetap Android), `MainActivity.kt` (hanya keputusan address bar dan
 `cleanName` yang diekstrak; 3.924 baris sisanya UI + WebView)
-
-**Bisa di-port tapi belum dikerjakan (data murni):**
-`L10n.kt` (kamus zh/ja), `Theme.kt` (preset warna), `BmIcons.kt` (daftar ikon,
-minus resource drawable)
 
 **Mentok di Android/WebView:**
 `MainActivity.kt` (inti browser), `SettingsUi.kt`, `UiPanels.kt`, `FloatUi.kt`,
@@ -71,7 +72,13 @@ di eksperimen ini.
   memang ASCII. Cap panjang string dihitung per byte, bukan per char UTF-16.
 - AdBlock menyimpan domain di `Vec` (scan linear), bukan `HashSet`.
 - Easing `snap` diganti rumus easeOutQuart; BackOut/ExpoOut rumus standar.
-- `profile_name_of` tidak menjalankan `L10n.tr` (lokalisasi belum di-port).
+- `BmIcons`: `res` mengembalikan nama drawable (`"ic_bm_raid"`), bukan
+  `R.drawable` id Android; shell Android yang harus me-resolve-nya kembali.
+- `L10n`: bahasa diteruskan sebagai parameter `l10n_tr(lang, s)`, bukan
+  state mutable `L10n.lang` dari prefs. Audit saat port: zh dan ja
+  masing-masing 567 entri (bukan 563), tanpa key duplikat, key set identik,
+  dan jumlah placeholder `%s` cocok dengan sumber di semua entri.
+  `profile_name_of_lang` menjalankan `L10n.tr` seperti Kotlin.
 
 ## Browser Blood yang sudah ada (dicek 2026-12-26)
 
@@ -110,6 +117,9 @@ blood build --release -o gzb
 ./gzb search baidu granblue raid
 ./gzb address granblue raid
 ./gzb adblock x.doubleclick.net example.com
+./gzb tr zh Settings
+./gzb theme 4
+./gzb icons
 blood build --release --target wasm32-unknown-unknown -o gzb.wasm
 ```
 
