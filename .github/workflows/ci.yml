@@ -26,3 +26,53 @@ jobs:
 
       - name: cargo build --release
         run: cargo build --release
+
+  # Android JNI spike: build libgzr.so for arm64 with the NDK that
+  # ships on the GitHub runner image. ANDROID_NDK_LATEST_HOME is the
+  # runner-provided env var for the newest preinstalled NDK.
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.101.0 + Android target
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add aarch64-linux-android
+          rustc --version
+
+      - name: Build libgzr.so (aarch64, API 24, 16 KB pages)
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $NDK"
+          cat "$NDK/source.properties"
+          NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang" \
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build --release --target aarch64-linux-android
+
+      - name: Verify ELF, exported JNI symbol, alignment, size
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SO=target/aarch64-linux-android/release/libgzr.so
+          file "$SO"
+          ls -l "$SO"
+          "$NDK_BIN/llvm-nm" -D --defined-only "$SO" \
+            | grep " T Java_com_albionyb_gzr_GzrCore_urlSanitize"
+          "$NDK_BIN/llvm-readelf" -l "$SO" | grep LOAD
+          # Every LOAD segment must be 16 KB aligned (0x4000).
+          if "$NDK_BIN/llvm-readelf" -l "$SO" | grep LOAD | grep -vq "0x4000$"; then
+            echo "LOAD segment alignment is not 0x4000" >&2
+            exit 1
+          fi
+
+      # continue-on-error: artifact storage quota must not fail CI.
+      - name: Upload libgzr.so
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: libgzr-arm64
+          path: target/aarch64-linux-android/release/libgzr.so
+          if-no-files-found: error
