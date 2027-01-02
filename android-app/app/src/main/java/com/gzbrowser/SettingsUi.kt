@@ -629,6 +629,7 @@ internal fun MainActivity.importBookmarks(s: String) {
         .setNegativeButton(tr("Cancel"), null)
         .setPositiveButton(tr("Import")) { _, _ ->
             store.items.clear(); store.items.addAll(list); store.save(); refreshBubbles()
+            syncFloatsWithBookmarks()
             toast(tr("Imported %s bookmarks").format(count(list)))
         }
         .showT()

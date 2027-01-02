@@ -99,6 +99,14 @@ internal fun MainActivity.floatActionName(a: String) = tr(when (a) {
 
 internal val floatActionKeys = arrayOf("back", "forward", "reload", "home", "tabs", "menu", "shot", "full", "bubbles", "downloads", "notes", "drops", "spark", "find", "exit", "bookmark")
 
+internal fun MainActivity.syncFloatsToBookmark(b: Bookmark, oldUrl: String) {
+    if (syncFloatBtnToBookmark(floats.items, b, oldUrl)) { floats.save(); refreshFloats() }
+}
+
+internal fun MainActivity.syncFloatsWithBookmarks() {
+    if (syncFloatBtnsWithBookmarks(floats.items, store.all())) { floats.save(); refreshFloats() }
+}
+
 internal fun MainActivity.runFloat(b: FloatBtn) {
     when (b.action) {
         "back" -> goBack()
@@ -268,7 +276,7 @@ internal fun MainActivity.floatManager() {
 /** Current page plus every bookmark bubble (folder children included), for "open which link" pickers. */
 internal fun MainActivity.linkCandidates(): List<Bookmark> {
     val cands = mutableListOf<Bookmark>()
-    visibleUrl()?.let { cands += Bookmark("Current page", it, COLORS[0]) }
+    visibleUrl()?.let { cands += Bookmark("Current page", it, COLORS[0], id = 0) }
     for (bm in store.items) {
         if (bm.isFolder) bm.children?.forEach { c -> if (!c.isFolder) cands.add(c) }
         else cands.add(bm)
@@ -277,30 +285,30 @@ internal fun MainActivity.linkCandidates(): List<Bookmark> {
 }
 
 /** Picks an action; for "bookmark" also picks which link. */
-internal fun MainActivity.pickFloatAction(done: (action: String, label: String, url: String, color: Int, icon: String) -> Unit) {
+internal fun MainActivity.pickFloatAction(done: (action: String, label: String, url: String, color: Int, icon: String, bmId: Long) -> Unit) {
     AlertDialog.Builder(this).setTitle(tr("Button action"))
         .setItems(floatActionKeys.map { floatActionName(it) }.toTypedArray()) { _, i ->
             val a = floatActionKeys[i]
-            if (a != "bookmark") { done(a, "", "", COLORS[0], ""); return@setItems }
+            if (a != "bookmark") { done(a, "", "", COLORS[0], "", 0); return@setItems }
             val cands = linkCandidates()
             if (cands.isEmpty()) { toast("Add a bookmark bubble first (or open a page)"); return@setItems }
             AlertDialog.Builder(this).setTitle(tr("Open which link?"))
                 .setItems(cands.map { tr(it.label) }.toTypedArray()) { _, j ->
                     val c = cands[j]
-                    done("bookmark", c.label, c.url, c.color, c.icon)
+                    done("bookmark", c.label, c.url, c.color, c.icon, c.id)
                 }.showT()
         }.showT()
 }
 
 internal fun MainActivity.addFloat() {
-    pickFloatAction { a, label, url, color, icon ->
+    pickFloatAction { a, label, url, color, icon, bmId ->
         if ((a == "notes" || a == "drops") && floats.items.any { it.action == a }) {
             toast("That button already exists. Long-press it to edit or delete"); return@pickFloatAction
         }
         val n = floats.items.size
         floats.items += FloatBtn(
             System.currentTimeMillis(), a, label, url, color, icon,
-            0.93f, (0.25f + 0.1f * (n % 6)).coerceAtMost(0.9f), 48, 90, false
+            0.93f, (0.25f + 0.1f * (n % 6)).coerceAtMost(0.9f), 48, 90, false, bmId
         )
         floats.save(); refreshFloats()
         toast("Drag it into place, then long-press it and choose Lock")
@@ -317,11 +325,11 @@ internal fun MainActivity.floatEditMenu(b: FloatBtn) {
             0 -> { b.locked = !b.locked; floats.save(); refreshFloats(); toast(if (b.locked) "Locked" else "Unlocked: drag to move") }
             1 -> seekDialog("Button size", 32, 90, b.size) { b.size = it; floats.save(); refreshFloats() }
             2 -> seekDialog("Opacity", 0, 100, b.alpha) { b.alpha = it; floats.save(); refreshFloats() }
-            3 -> pickFloatAction { a, label, url, color, icon ->
+            3 -> pickFloatAction { a, label, url, color, icon, bmId ->
                 if ((a == "notes" || a == "drops") && floats.items.any { it.action == a && it !== b }) {
                     toast("That button already exists"); return@pickFloatAction
                 }
-                b.action = a; b.label = label; b.url = url; b.color = color; b.icon = icon
+                b.action = a; b.label = label; b.url = url; b.color = color; b.icon = icon; b.bmId = bmId
                 floats.save(); refreshFloats()
             }
             4 -> { floats.items.remove(b); floats.save(); refreshFloats() }

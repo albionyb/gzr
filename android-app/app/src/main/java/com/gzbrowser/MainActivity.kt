@@ -260,6 +260,7 @@ class MainActivity : Activity() {
         applyKeepAwake()
         refreshBubbles()
         cleanupFloats()
+        syncFloatsWithBookmarks()
         refreshFloats()
         if (!restoreSession()) openTab(startUrl())
         if (savedInstanceState == null) handleViewIntent(intent)
@@ -1568,7 +1569,12 @@ class MainActivity : Activity() {
                 when (labels[which]) {
                     "Replace link with current page" -> {
                         val u = visibleUrl()
-                        if (u == null) toast("Open a page first") else { b.url = u; toast("Link updated") }
+                        if (u == null) toast("Open a page first") else {
+                            val old = b.url
+                            b.url = u
+                            syncFloatsToBookmark(b, old)
+                            toast("Link updated")
+                        }
                     }
                     "Edit" -> editBookmark(b)
                     "Move left" -> if (i > 0) list.add(i - 1, list.removeAt(i))
@@ -1688,12 +1694,14 @@ class MainActivity : Activity() {
                 if (existing == null) {
                     target.add(Bookmark(l, u, c, if (isFolder) mutableListOf() else null, pickedIcon, profSpin?.let { profileIdAt(it.selectedItemPosition) } ?: ""))
                 } else {
+                    val oldUrl = existing.url
                     existing.label = l; existing.color = c; existing.icon = pickedIcon
                     if (!isFolder) {
                         existing.url = u
                         profSpin?.let { existing.profile = profileIdAt(it.selectedItemPosition) }
                         val old = store.parentList(existing)
                         if (old != null && old !== target) { old.removeAll { it === existing }; target.add(existing) }
+                        syncFloatsToBookmark(existing, oldUrl)
                     }
                 }
                 store.save(); refreshBubbles()
